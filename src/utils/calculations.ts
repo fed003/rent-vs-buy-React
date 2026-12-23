@@ -26,6 +26,7 @@ export interface BuyInputs {
 	downPaymentPercent: string;
 	downPaymentAmount: string;
 	mortgageRate: string;
+	discountPoints: string;
 	mortgageYears: string;
 	zipcode: string;
 	appreciationRate: string;
@@ -47,7 +48,7 @@ export interface RentInputs {
 	monthlyRent: string;
 	rentIncreaseRate: string;
 	rentersInsurance: string;
-	initialInvestment: string; // This will be the equivalent of down payment + closing costs
+	initialInvestment: string; // Down payment + purchase closing costs + discount points
 	investmentReturnRate: string;
 }
 
@@ -86,9 +87,7 @@ export interface BuyMonthlyData extends MonthlyInvestmentData {
 	taxSavings: number;
 	cumulativeTaxSavings: number;
 	netValueAfterDeductions: number;
-	// investmentPrincipal: number;
-	// investmentInterest: number;
-	// investmentValue: number;
+	netValueAfterTaxes: number;
 }
 
 export interface RentMonthlyData extends MonthlyInvestmentData {
@@ -96,29 +95,142 @@ export interface RentMonthlyData extends MonthlyInvestmentData {
 	rent: number;
 	insurance: number;
 	totalMonthly: number;
-	// principal: number;
-	// interestToDate: number;
-	// investmentValue: number;
-	netValue: number; // New field
-	cumulativePayments: number; // New field
+	netValue: number;
+	cumulativePayments: number;
 }
 
-// Utility functions
+interface InvestmentState {
+	principal: number;
+	interestToDate: number;
+	investmentValue: number;
+}
+
+const CAPITAL_GAINS_TAX_RATE = 0.15;
+const HOME_SALE_EXCLUSION = 250_000;
+const HOME_SALE_EXCLUSION_MONTH = 24;
+
+const parseFinite = (value: string): number | null => {
+	const parsed = Number.parseFloat(value);
+	return Number.isFinite(parsed) ? parsed : null;
+};
+
+const parseNonNegative = (value: string): number | null => {
+	const parsed = parseFinite(value);
+	if (parsed === null || parsed < 0) return null;
+	return parsed;
+};
+
+// Growth rates at or below -100% make the monthly compound base non-positive.
+const parseGrowthRate = (value: string): number | null => {
+	const parsed = parseFinite(value);
+	if (parsed === null || parsed <= -100) return null;
+	return parsed;
+};
+
+export const parseTermMonths = (mortgageYears: string): number | null => {
+	const years = parseFinite(mortgageYears);
+	if (years === null) return null;
+	const months = Math.round(years * 12);
+	if (months < 1) return null;
+	return months;
+};
+
+// Monthly rate that compounds to the given annual percent over twelve months.
+export const monthlyCompoundRate = (annualPercent: number): number => {
+	return Math.pow(1 + annualPercent / 100, 1 / 12) - 1;
+};
+
+// One discount point costs 1% of the loan and cuts the note rate by 0.25 percentage points.
+export const RATE_REDUCTION_PER_POINT = 0.25;
+
+export const pointsCost = (loanAmount: number, points: number): number => {
+	return points * 0.01 * loanAmount;
+};
+
+export const noteRateAfterPoints = (quotedRatePercent: number, points: number): number => {
+	return quotedRatePercent - points * RATE_REDUCTION_PER_POINT;
+};
+
+export interface InitialPaymentAllocation {
+	downPayment: number;
+	closingCosts: number;
+	loanAmount: number;
+	pointsBudget: number;
+	exactPoints: number;
+	points: number;
+	actualPointsCost: number;
+	actualTotal: number;
+	shortfall: number;
+}
+
+// 20% down, then closing costs, then the remainder as points rounded to the nearest point.
+export const allocateInitialPayment = (
+	total: number,
+	housePrice: number,
+	closingCostPercent: number
+): InitialPaymentAllocation | null => {
+	if (
+		!Number.isFinite(total) ||
+		total < 0 ||
+		!Number.isFinite(housePrice) ||
+		housePrice <= 0 ||
+		!Number.isFinite(closingCostPercent) ||
+		closingCostPercent < 0
+	) {
+		return null;
+	}
+
+	const downPayment = housePrice * 0.2;
+	const loanAmount = housePrice - downPayment;
+	const closingCosts = (housePrice * closingCostPercent) / 100;
+	const pointsBudget = total - downPayment - closingCosts;
+	const exactPoints = loanAmount > 0 ? pointsBudget / (loanAmount * 0.01) : 0;
+	const points = Math.max(0, Math.round(exactPoints));
+	const actualPointsCost = pointsCost(loanAmount, points);
+
+	return {
+		downPayment,
+		closingCosts,
+		loanAmount,
+		pointsBudget,
+		exactPoints,
+		points,
+		actualPointsCost,
+		actualTotal: downPayment + closingCosts + actualPointsCost,
+		shortfall: Math.max(0, downPayment + closingCosts - total),
+	};
+};
+
+export const initialCashInvestment = (
+	downPayment: number,
+	housePrice: number,
+	closingCostPercent: number,
+	points: number
+): number => {
+	const loanAmount = Math.max(housePrice - downPayment, 0);
+	return downPayment + (housePrice * closingCostPercent) / 100 + pointsCost(loanAmount, points);
+};
+
+const parsePoints = (value: string | undefined): number | null => {
+	if (value === undefined || value.trim() === "") return 0;
+	return parseNonNegative(value);
+};
+
 const calculateMonthlyMortgage = (
 	principal: number,
 	annualRate: number,
-	years: number = 30
+	numberOfPayments: number
 ): number => {
+	if (principal <= 0) return 0;
 	const monthlyRate = annualRate / 100 / 12;
-	const numberOfPayments = years * 12;
+	if (monthlyRate === 0) return principal / numberOfPayments;
 
-	return (
-		(principal * (monthlyRate * Math.pow(1 + monthlyRate, numberOfPayments))) /
-		(Math.pow(1 + monthlyRate, numberOfPayments) - 1)
-	);
+	const growth = Math.pow(1 + monthlyRate, numberOfPayments);
+	return (principal * (monthlyRate * growth)) / (growth - 1);
 };
 
 const calculatePMI = (houseValue: number, loanBalance: number): number => {
+	if (houseValue <= 0) return 0;
 	const ltv = (loanBalance / houseValue) * 100;
 	if (ltv > 80) {
 		return (loanBalance * 0.0075) / 12;
@@ -137,22 +249,111 @@ const calculateTaxSavings = (
 	return deductibleAmount * combinedTaxRate;
 };
 
-const calculateMonthlyAppreciationRate = (
-	appreciationRate: string,
-	month: number
-): number => {
-	return (
-		Math.pow(1 + parseFloat(appreciationRate) / 100, ((month % 12) + 1) / 12) -
-		Math.pow(1 + parseFloat(appreciationRate) / 100, (month % 12) / 12)
-	);
+// A contribution earns nothing in the month it is added.
+const stepInvestment = (
+	previous: InvestmentState,
+	monthlyReturn: number,
+	contribution: number
+): InvestmentState => {
+	const interestToDate =
+		previous.interestToDate + previous.investmentValue * monthlyReturn;
+	const principal = previous.principal + contribution;
+	return {
+		principal,
+		interestToDate,
+		investmentValue: principal + interestToDate,
+	};
 };
 
-export const generateBuyMonthlyData = (inputs: BuyInputs): BuyMonthlyData[] => {
-	const {
+const emptyInvestment = (): InvestmentState => ({
+	principal: 0,
+	interestToDate: 0,
+	investmentValue: 0,
+});
+
+interface ParsedBuy {
+	housePrice: number;
+	downPayment: number;
+	loanAmount: number;
+	mortgageRate: number;
+	discountPoints: number;
+	totalMonths: number;
+	appreciationRate: number;
+	annualInsurance: number;
+	insuranceIncreaseRate: number;
+	propertyTax: number;
+	propertyTaxIncreaseRate: number;
+	monthlyHOA: number;
+	hoaIncreaseRate: number;
+	buyClosingCostPercent: number;
+	sellClosingCostPercent: number;
+	maintenancePercent: number | null;
+	maintenanceAmount: number | null;
+	federalTaxRate: number;
+	stateTaxRate: number;
+}
+
+const parseBuyInputs = (inputs: BuyInputs): ParsedBuy | null => {
+	const housePrice = parseNonNegative(inputs.housePrice);
+	const downPayment = parseNonNegative(inputs.downPaymentAmount);
+	const quotedRate = parseNonNegative(inputs.mortgageRate);
+	const discountPoints = parsePoints(inputs.discountPoints);
+	const totalMonths = parseTermMonths(inputs.mortgageYears);
+	const appreciationRate = parseGrowthRate(inputs.appreciationRate);
+	const annualInsurance = parseNonNegative(inputs.annualInsurance);
+	const insuranceIncreaseRate = parseGrowthRate(inputs.insuranceIncreaseRate);
+	const propertyTax = parseNonNegative(inputs.propertyTax);
+	const propertyTaxIncreaseRate = parseGrowthRate(inputs.propertyTaxIncreaseRate);
+	const monthlyHOA = parseNonNegative(inputs.monthlyHOA);
+	const hoaIncreaseRate = parseGrowthRate(inputs.hoaIncreaseRate);
+	const buyClosingCostPercent = parseNonNegative(inputs.buyClosingCostPercent);
+	const sellClosingCostPercent = parseNonNegative(inputs.sellClosingCostPercent);
+	const federalTaxRate = parseNonNegative(inputs.federalTaxRate);
+	const stateTaxRate = parseNonNegative(inputs.stateTaxRate);
+
+	if (
+		housePrice === null ||
+		downPayment === null ||
+		quotedRate === null ||
+		discountPoints === null ||
+		totalMonths === null ||
+		appreciationRate === null ||
+		annualInsurance === null ||
+		insuranceIncreaseRate === null ||
+		propertyTax === null ||
+		propertyTaxIncreaseRate === null ||
+		monthlyHOA === null ||
+		hoaIncreaseRate === null ||
+		buyClosingCostPercent === null ||
+		sellClosingCostPercent === null ||
+		federalTaxRate === null ||
+		stateTaxRate === null ||
+		downPayment > housePrice
+	) {
+		return null;
+	}
+
+	let maintenancePercent: number | null = null;
+	let maintenanceAmount: number | null = null;
+	if (inputs.maintenancePercent) {
+		maintenancePercent = parseNonNegative(inputs.maintenancePercent);
+		if (maintenancePercent === null) return null;
+	} else {
+		maintenanceAmount = parseNonNegative(inputs.maintenanceAmount);
+		if (maintenanceAmount === null) return null;
+	}
+
+	const loanAmount = housePrice - downPayment;
+	const noteRate = noteRateAfterPoints(quotedRate, discountPoints);
+	if (noteRate < 0) return null;
+
+	return {
 		housePrice,
-		downPaymentAmount,
-		mortgageRate,
-		mortgageYears,
+		downPayment,
+		loanAmount,
+		mortgageRate: noteRate,
+		discountPoints,
+		totalMonths,
 		appreciationRate,
 		annualInsurance,
 		insuranceIncreaseRate,
@@ -160,92 +361,111 @@ export const generateBuyMonthlyData = (inputs: BuyInputs): BuyMonthlyData[] => {
 		propertyTaxIncreaseRate,
 		monthlyHOA,
 		hoaIncreaseRate,
+		buyClosingCostPercent,
+		sellClosingCostPercent,
 		maintenancePercent,
 		maintenanceAmount,
 		federalTaxRate,
 		stateTaxRate,
-	} = inputs;
+	};
+};
 
-	const loanAmount = parseFloat(housePrice) - parseFloat(downPaymentAmount);
+const initialMaintenance = (parsed: ParsedBuy): number => {
+	if (parsed.maintenancePercent !== null) {
+		return (parsed.housePrice * parsed.maintenancePercent) / 100 / 12;
+	}
+	return (parsed.maintenanceAmount ?? 0) / 12;
+};
+
+export const generateBuyMonthlyData = (
+	inputs: BuyInputs,
+	totalMonths = parseTermMonths(inputs.mortgageYears) ?? 0
+): BuyMonthlyData[] => {
+	const parsed = parseBuyInputs(inputs);
+	if (!parsed || totalMonths < 1 || totalMonths !== parsed.totalMonths) return [];
+
 	const monthlyPayment = calculateMonthlyMortgage(
-		loanAmount,
-		parseFloat(mortgageRate),
-		parseFloat(mortgageYears)
+		parsed.loanAmount,
+		parsed.mortgageRate,
+		totalMonths
 	);
+	if (!Number.isFinite(monthlyPayment)) return [];
 
-	let currentPrincipal = loanAmount;
-	let cumulativePayments =
-		parseFloat(downPaymentAmount) +
-		(parseFloat(housePrice) * parseFloat(inputs.buyClosingCostPercent)) / 100;
+	let currentPrincipal = parsed.loanAmount;
+	let cumulativePayments = initialCashInvestment(
+		parsed.downPayment,
+		parsed.housePrice,
+		parsed.buyClosingCostPercent,
+		parsed.discountPoints
+	);
 	let cumulativeMaintenance = 0;
 	let cumulativeTaxSavings = 0;
-	const monthlyRate = parseFloat(mortgageRate) / 100 / 12;
+	const monthlyRate = parsed.mortgageRate / 100 / 12;
+	const houseMonthlyRate = monthlyCompoundRate(parsed.appreciationRate);
 	const monthlyData: BuyMonthlyData[] = [];
-	const totalMonths = parseFloat(mortgageYears) * 12;
 
-	let currentHouseValue = parseFloat(housePrice);
-	let currentInsurance = parseFloat(annualInsurance) / 12;
-	let currentPropertyTax = parseFloat(propertyTax) / 12;
-	let currentHOA = parseFloat(monthlyHOA);
-
-	let currentMaintenance = maintenancePercent
-		? (currentHouseValue * parseFloat(maintenancePercent)) / 100 / 12
-		: parseFloat(maintenanceAmount) / 12;
+	let currentHouseValue = parsed.housePrice;
+	let currentInsurance = parsed.annualInsurance / 12;
+	let currentPropertyTax = parsed.propertyTax / 12;
+	let currentHOA = parsed.monthlyHOA;
+	let currentMaintenance = initialMaintenance(parsed);
 
 	for (let month = 0; month < totalMonths; month++) {
-		const monthlyInterest = currentPrincipal * monthlyRate;
-		const monthlyPrincipal = monthlyPayment - monthlyInterest;
-		const monthlyPMI = calculatePMI(currentHouseValue, currentPrincipal);
+		const beginningPrincipal = currentPrincipal;
+		const monthlyInterest = beginningPrincipal * monthlyRate;
+		let monthlyPrincipal = monthlyPayment - monthlyInterest;
+		if (!Number.isFinite(monthlyPrincipal) || monthlyPrincipal < 0) {
+			monthlyPrincipal = 0;
+		}
+		if (monthlyPrincipal > beginningPrincipal) {
+			monthlyPrincipal = beginningPrincipal;
+		}
 
-		//	Increase house value based on appreciation rate
-		const monthlyAppreciationRate = calculateMonthlyAppreciationRate(
-			appreciationRate,
-			month
-		);
-		currentHouseValue *= 1 + monthlyAppreciationRate;
+		const monthlyPMI = calculatePMI(currentHouseValue, beginningPrincipal);
+		currentPrincipal = beginningPrincipal - monthlyPrincipal;
+		if (currentPrincipal < 0.005) currentPrincipal = 0;
 
-		// Calculate tax savings at the end of each year or on the final month
+		currentHouseValue *= 1 + houseMonthlyRate;
+
 		const taxSavings = calculateTaxSavings(
 			monthlyInterest,
 			currentPropertyTax,
-			parseFloat(federalTaxRate),
-			parseFloat(stateTaxRate)
+			parsed.federalTaxRate,
+			parsed.stateTaxRate
 		);
 		cumulativeTaxSavings += taxSavings;
 
-		//	Update insurance, property tax, and HOA annually
 		if (month > 0 && month % 12 === 0) {
-			currentInsurance *= 1 + parseFloat(insuranceIncreaseRate) / 100;
-			currentPropertyTax *= 1 + parseFloat(propertyTaxIncreaseRate) / 100;
-			currentHOA *= 1 + parseFloat(hoaIncreaseRate) / 100;
+			currentInsurance *= 1 + parsed.insuranceIncreaseRate / 100;
+			currentPropertyTax *= 1 + parsed.propertyTaxIncreaseRate / 100;
+			currentHOA *= 1 + parsed.hoaIncreaseRate / 100;
 
-			if (maintenancePercent) {
+			if (parsed.maintenancePercent !== null) {
 				currentMaintenance =
-					(currentHouseValue * parseFloat(maintenancePercent)) / 100 / 12;
+					(currentHouseValue * parsed.maintenancePercent) / 100 / 12;
 			} else {
-				currentMaintenance *= 1 + parseFloat(appreciationRate) / 100;
+				currentMaintenance *= 1 + parsed.appreciationRate / 100;
 			}
 		}
 
+		const actualPayment = monthlyInterest + monthlyPrincipal;
 		const totalMonthly =
-			monthlyPayment +
+			actualPayment +
 			monthlyPMI +
 			currentInsurance +
 			currentPropertyTax +
 			currentHOA +
 			currentMaintenance;
 
-		// Update cumulative payments
 		cumulativePayments += totalMonthly;
-
-		// Update the cumulative maintenance
 		cumulativeMaintenance += currentMaintenance;
 
+		const investment = emptyInvestment();
 		monthlyData.push({
 			month: month + 1,
 			houseValue: currentHouseValue,
 			remainingPrincipal: currentPrincipal,
-			payment: monthlyPayment,
+			payment: actualPayment,
 			principalPaid: monthlyPrincipal,
 			interestPaid: monthlyInterest,
 			pmi: monthlyPMI,
@@ -258,48 +478,51 @@ export const generateBuyMonthlyData = (inputs: BuyInputs): BuyMonthlyData[] => {
 			cumulativePayments: cumulativePayments,
 			cumulativeMaintenance: cumulativeMaintenance,
 			taxDeductions: monthlyInterest + currentPropertyTax,
-			// taxDeductions: yearlyInterestPaid + yearlyPropertyTaxPaid,
 			taxSavings: taxSavings,
 			cumulativeTaxSavings: cumulativeTaxSavings,
 			netValue: 0,
 			netValueAfterDeductions: 0,
-			//	All investment data starts at 0, will add when we go through the rent data
-			principal: 0,
-			interestToDate: 0,
-			investmentValue: 0,
+			netValueAfterTaxes: 0,
+			...investment,
 			capitalGains: 0,
 			capitalGainsTax: 0,
 			netValueAfterTax: 0,
 		});
-
-		currentPrincipal -= monthlyPrincipal;
 	}
 
 	return monthlyData;
 };
 
-// Rent calculations
 export const generateRentMonthlyData = (
 	inputs: RentInputs,
 	numberOfMonths: number
 ): RentMonthlyData[] => {
-	const { monthlyRent, rentIncreaseRate, rentersInsurance } = inputs;
+	const monthlyRent = parseNonNegative(inputs.monthlyRent);
+	const rentIncreaseRate = parseGrowthRate(inputs.rentIncreaseRate);
+	const rentersInsurance = parseNonNegative(inputs.rentersInsurance);
+	if (
+		monthlyRent === null ||
+		rentIncreaseRate === null ||
+		rentersInsurance === null ||
+		numberOfMonths < 1
+	) {
+		return [];
+	}
 
-	let currentRent = parseFloat(monthlyRent);
-	let currentInsurance = parseFloat(rentersInsurance) / 12;
+	let currentRent = monthlyRent;
+	let currentInsurance = rentersInsurance / 12;
 	let cumulativePayments = 0;
 	const monthlyData: RentMonthlyData[] = [];
 
 	for (let month = 0; month < numberOfMonths; month++) {
-		// Update rent and insurance annually
 		if (month > 0 && month % 12 === 0) {
-			currentRent *= 1 + parseFloat(rentIncreaseRate) / 100;
-			// Assuming insurance increases at the same rate as rent
-			currentInsurance *= 1 + parseFloat(rentIncreaseRate) / 100;
+			currentRent *= 1 + rentIncreaseRate / 100;
+			currentInsurance *= 1 + rentIncreaseRate / 100;
 		}
 
 		const totalMonthly = currentRent + currentInsurance;
 		cumulativePayments += totalMonthly;
+		const investment = emptyInvestment();
 
 		monthlyData.push({
 			month: month + 1,
@@ -308,9 +531,7 @@ export const generateRentMonthlyData = (
 			totalMonthly: totalMonthly,
 			cumulativePayments: cumulativePayments,
 			netValue: 0,
-			principal: 0,
-			interestToDate: 0,
-			investmentValue: 0,
+			...investment,
 			capitalGains: 0,
 			capitalGainsTax: 0,
 			netValueAfterTax: 0,
@@ -320,109 +541,102 @@ export const generateRentMonthlyData = (
 	return monthlyData;
 };
 
+const portfolioGain = (state: InvestmentState): number => {
+	return Math.max(state.investmentValue - state.principal, 0);
+};
+
 export const generateMonthlyData = (
 	inputs: CalculationInputs
 ): {
 	buyData: BuyMonthlyData[];
 	rentData: RentMonthlyData[];
-} => {
-	const capitalGainsTaxRate = 0.15;
-	const { buyInputs, rentInputs } = inputs;
-	const numberOfMonths = parseInt(buyInputs.mortgageYears) * 12;
+} | null => {
+	const parsedBuy = parseBuyInputs(inputs.buyInputs);
+	const investmentReturn = parseGrowthRate(inputs.rentInputs.investmentReturnRate);
+	if (!parsedBuy || investmentReturn === null) return null;
 
-	// Initialize both datasets
-	const buyData = generateBuyMonthlyData(buyInputs);
-	const rentData = generateRentMonthlyData(rentInputs, numberOfMonths);
+	const numberOfMonths = parsedBuy.totalMonths;
+	const buyData = generateBuyMonthlyData(inputs.buyInputs, numberOfMonths);
+	const rentData = generateRentMonthlyData(inputs.rentInputs, numberOfMonths);
+	if (buyData.length !== numberOfMonths || rentData.length !== numberOfMonths) {
+		return null;
+	}
 
-	//	We'll have to store the first month where we have an investment on the buy side, so we can calcualte the
-	//	interest rate properly
-	let firstBuyInvestmentMonth = 0;
+	const monthlyReturn = monthlyCompoundRate(investmentReturn);
+	const initialRentInvestment = initialCashInvestment(
+		parsedBuy.downPayment,
+		parsedBuy.housePrice,
+		parsedBuy.buyClosingCostPercent,
+		parsedBuy.discountPoints
+	);
 
-	//	Set the initial investment principal and total value
-	rentData[0].principal =
-		parseFloat(buyInputs.downPaymentAmount) +
-		(parseFloat(buyInputs.housePrice) *
-			parseFloat(buyInputs.buyClosingCostPercent)) /
-			100;
-	rentData[0].investmentValue = rentData[0].principal;
+	let rentInvestment: InvestmentState = {
+		principal: initialRentInvestment,
+		interestToDate: 0,
+		investmentValue: initialRentInvestment,
+	};
+	let buyInvestment: InvestmentState = emptyInvestment();
 
-	// For each month, calculate the cost differential and invest it
-	for (let month = 1; month < numberOfMonths; month++) {
-		const buyMonthly = buyData[month].totalMonthly;
-		const rentMonthly = rentData[month].totalMonthly;
-		const monthlyDiff = buyMonthly - rentMonthly;
+	for (let month = 0; month < numberOfMonths; month++) {
+		if (month > 0) {
+			const monthlyDiff =
+				buyData[month].totalMonthly - rentData[month].totalMonthly;
+			rentInvestment = stepInvestment(
+				rentInvestment,
+				monthlyReturn,
+				monthlyDiff > 0 ? monthlyDiff : 0
+			);
+			buyInvestment = stepInvestment(
+				buyInvestment,
+				monthlyReturn,
+				monthlyDiff < 0 ? -monthlyDiff : 0
+			);
+		}
 
-		//	Generate the new rental investment data
-		const monthlyReturnRate = calculateMonthlyAppreciationRate(
-			rentInputs.investmentReturnRate,
-			month
-		);
-		// Calculate the new month's interest
-		const newRentInterest =
-			rentData[month - 1].investmentValue * monthlyReturnRate;
-		//	Add any new investment principal
-		rentData[month].principal =
-			rentData[month - 1].principal + (monthlyDiff > 0 ? monthlyDiff : 0);
-		//	Add the new month's interest
-		rentData[month].interestToDate =
-			rentData[month - 1].interestToDate + newRentInterest;
-		//	Update the new total value
-		rentData[month].investmentValue =
-			rentData[month].principal + rentData[month].interestToDate;
-		//	Calculate the new value
+		Object.assign(rentData[month], rentInvestment);
+		Object.assign(buyData[month], buyInvestment);
+
+		const rentGains = portfolioGain(rentInvestment);
+		rentData[month].capitalGains = rentGains;
+		rentData[month].capitalGainsTax = rentGains * CAPITAL_GAINS_TAX_RATE;
 		rentData[month].netValue =
-			rentData[month].investmentValue - rentData[month].cumulativePayments;
-		//	Calculate the capital gains
-		rentData[month].capitalGains = rentData[month].interestToDate;
-		//	Calculate the capital gains tax
-		rentData[month].capitalGainsTax =
-			rentData[month].capitalGains * capitalGainsTaxRate;
-		//	Calculate the net value after tax
+			rentInvestment.investmentValue - rentData[month].cumulativePayments;
 		rentData[month].netValueAfterTax =
 			rentData[month].netValue - rentData[month].capitalGainsTax;
 
-		//	Generate the new buy investment data, but only if buy costs have fallen below rent costs
-		if (monthlyDiff < 0) {
-			if (firstBuyInvestmentMonth === 0) {
-				firstBuyInvestmentMonth = month;
-			}
-			const buyMonthlyReturnRate = calculateMonthlyAppreciationRate(
-				rentInputs.investmentReturnRate,
-				month - firstBuyInvestmentMonth
-			);
-
-			const newBuyInterest =
-				buyData[month - 1].investmentValue * buyMonthlyReturnRate;
-			buyData[month].principal = buyData[month - 1].principal + -monthlyDiff;
-			buyData[month].interestToDate =
-				buyData[month - 1].interestToDate + newBuyInterest;
-			buyData[month].investmentValue =
-				buyData[month].principal + buyData[month].interestToDate;
-		}
-		// Calculate selling costs
 		const sellingCosts =
-			buyData[month].houseValue *
-			(parseFloat(buyInputs.sellClosingCostPercent) / 100);
-		// Calculate net values
+			buyData[month].houseValue * (parsedBuy.sellClosingCostPercent / 100);
 		buyData[month].netValue =
-			buyData[month].equity - sellingCosts - buyData[month].cumulativePayments;
-		// Calculate net value after deductions
+			buyData[month].equity -
+			sellingCosts -
+			buyData[month].cumulativePayments +
+			buyInvestment.investmentValue;
 		buyData[month].netValueAfterDeductions =
 			buyData[month].netValue + buyData[month].cumulativeTaxSavings;
-		//	Calculate the capital gains
+
 		const houseSaleGains =
-			buyData[month].houseValue -
-			parseFloat(buyInputs.housePrice) -
-			buyData[month].cumulativeMaintenance;
-		const investmentGains =
-			buyData[month].investmentValue - buyData[month].principal;
-		buyData[month].capitalGains = houseSaleGains + investmentGains;
-		//	Calculate the capital gains tax - only on the investment gains above $250,000
-		buyData[month].capitalGainsTax =
-			Math.max(buyData[month].capitalGains - 250000, 0) * capitalGainsTaxRate;
-		//	Calculate the net value after tax
+			buyData[month].houseValue - parsedBuy.housePrice - sellingCosts;
+		const exclusion =
+			month + 1 >= HOME_SALE_EXCLUSION_MONTH ? HOME_SALE_EXCLUSION : 0;
+		const homeTax =
+			Math.max(houseSaleGains - exclusion, 0) * CAPITAL_GAINS_TAX_RATE;
+		const buyGains = portfolioGain(buyInvestment);
+		buyData[month].capitalGains = houseSaleGains + buyGains;
+		buyData[month].capitalGainsTax = homeTax + buyGains * CAPITAL_GAINS_TAX_RATE;
 		buyData[month].netValueAfterTax =
 			buyData[month].netValue - buyData[month].capitalGainsTax;
+		buyData[month].netValueAfterTaxes =
+			buyData[month].netValueAfterDeductions - buyData[month].capitalGainsTax;
+	}
+
+	const lastBuy = buyData[numberOfMonths - 1];
+	const lastRent = rentData[numberOfMonths - 1];
+	if (
+		!Number.isFinite(lastBuy.netValue) ||
+		!Number.isFinite(lastBuy.payment) ||
+		!Number.isFinite(lastRent.netValue)
+	) {
+		return null;
 	}
 
 	return { buyData, rentData };

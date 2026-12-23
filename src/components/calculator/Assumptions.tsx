@@ -12,7 +12,8 @@ const Assumptions = () => {
               <li>Home Price</li>
               <li>Down Payment</li>
               <li>Loan Term</li>
-              <li>Interest Rate</li>
+              <li>Interest Rate, before any points buy-down</li>
+              <li>Discount points, at 1% of the loan per point, which reduce the rate by 0.25 percentage points</li>
               <li>Property Taxes</li>
               <li>Homeowners Insurance</li>
               <li>PMI</li>
@@ -30,9 +31,10 @@ const Assumptions = () => {
               <li>
                 Investment Return Rate
                 <ul className="list-disc pl-4">
-                  <li>Initial investment amount will be the downpayment plus purchase closing costs.</li>
-                  <li>If the montly payments to buy exceed the monthly expenses to rent, the difference will be added to the investment principal each month, and will accrue interest beginning the following month.</li>
-                  <li>Investment return rate will be the annual rate of return on the investment.</li>
+                  <li>The rent side starts invested with the down payment, purchase closing costs, and any discount points.</li>
+                  <li>Each month, the side with the lower housing cost invests the difference. That balance is included in that side's net value. A new contribution starts earning a return the following month.</li>
+                  <li>The return compounds monthly at the rate that produces the annual return you enter.</li>
+                  <li>A home sale is taxed separately from the portfolio. After two years, $250,000 of home-sale gain is excluded. That exclusion does not cover portfolio gains, which are taxed at 15%.</li>
                 </ul>
               </li>
             </ul>

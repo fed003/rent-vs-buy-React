@@ -67,22 +67,19 @@ const Calculator = () => {
   }, []);
 
   const handleCalculations = (inputs: CalculationInputs, saveValues: boolean = true) => {
-    setBuyInputs(inputs.buyInputs);
-    setRentInputs(inputs.rentInputs);
-
     const results = generateMonthlyData({ 
       buyInputs: inputs.buyInputs, 
       rentInputs: inputs.rentInputs 
-    }); 
+    });
+    if (!results || !Number.isFinite(results.buyData.at(-1)?.netValue)) return;
 
+    setBuyInputs(inputs.buyInputs);
+    setRentInputs(inputs.rentInputs);
     setBuyResults(results.buyData);
     setRentResults(results.rentData);
-        
-    if (buyResults && rentResults) {
-      setDisableTabs(false);
-      setActiveTab('compare');
-      setIsOpen(false);
-    }
+    setDisableTabs(false);
+    setActiveTab('compare');
+    setIsOpen(false);
 
     if (saveValues) {
       localStorage.setItem(STORAGE_KEYS.BUY_INPUTS, JSON.stringify(inputs.buyInputs));

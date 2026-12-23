@@ -1,5 +1,4 @@
-// import { useState } from 'react';
-// import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useState } from 'react';
 import {
   LineChart,
   Line,
@@ -19,136 +18,98 @@ interface ComparisonChartProps {
   rentData: RentMonthlyData[] | null;
 }
 
+interface Series {
+  key: string;
+  name: string;
+  color: string;
+}
+
+const netSeries: Series[] = [
+  { key: 'buyFinal', name: 'Buy, after deductions and capital-gains tax', color: '#2563eb' },
+  { key: 'rentAfterGainsTax', name: 'Rent, after capital-gains tax', color: '#c76838' },
+  { key: 'buyBeforeTax', name: 'Buy, before tax', color: '#82ca9d' },
+  { key: 'rentBeforeTax', name: 'Rent, before tax', color: '#ff8042' },
+  { key: 'buyAfterGainsTax', name: 'Buy, after capital-gains tax', color: '#686868' },
+  { key: 'buyPlusDeductions', name: 'Buy, plus tax deductions', color: '#8884d8' },
+];
+
+const hiddenByDefault: Record<string, boolean> = {
+  buyBeforeTax: true,
+  rentBeforeTax: true,
+  buyAfterGainsTax: true,
+  buyPlusDeductions: true,
+};
+
+const paymentSeries: Series[] = [
+  { key: 'buyMonthlyTotal', name: 'Buy monthly payment', color: '#82ca9d' },
+  { key: 'rentMonthlyTotal', name: 'Rent monthly payment', color: '#ff8042' },
+];
+
 const ComparisonChart = ({ buyData, rentData }: ComparisonChartProps) => {
-  // const [timeUnit, setTimeUnit] = useState<'years' | 'months'>('years');
   const timeUnit = 'years';
+  const [hidden, setHidden] = useState<Record<string, boolean>>(hiddenByDefault);
 
-  // Prepare data for comparison
-  const prepareComparisonData = () => {
-    if (!buyData || !rentData) return [];
-
-    return buyData.map((buyMonth, index) => {
-      const rentMonth = rentData[index];
-      return {
-        month: index + 1,
-        year: Math.floor(index / 12) + 1,
-        buyNetValue: buyMonth.netValue,
-        buyNetValueAfterTax: buyMonth.netValueAfterDeductions,
-        buyAfterCapitalGainsTax: buyMonth.netValueAfterTax,
-        rentNetValue: rentMonth.netValue,
-        rentAfterCapitalGainsTax: rentMonth.netValueAfterTax,
-        buyMonthlyTotal: buyMonth.totalMonthly,
-        rentMonthlyTotal: rentMonth.totalMonthly
-      };
-    });
+  const toggle = (key: string) => {
+    setHidden((current) => ({ ...current, [key]: !current[key] }));
   };
 
-  const displayData = prepareComparisonData();
-  // const yearlyData = displayData.filter((_, index) => index % 12 === 0);
+  const displayData = !buyData || !rentData
+    ? []
+    : buyData.map((buyMonth, index) => {
+        const rentMonth = rentData[index];
+        return {
+          month: index + 1,
+          year: Math.floor(index / 12) + 1,
+          buyBeforeTax: buyMonth.netValue,
+          buyPlusDeductions: buyMonth.netValueAfterDeductions,
+          buyAfterGainsTax: buyMonth.netValueAfterTax,
+          buyFinal: buyMonth.netValueAfterTaxes,
+          rentBeforeTax: rentMonth.netValue,
+          rentAfterGainsTax: rentMonth.netValueAfterTax,
+          buyMonthlyTotal: buyMonth.totalMonthly,
+          rentMonthlyTotal: rentMonth.totalMonthly,
+        };
+      });
+
   const yearlyData = filterData(displayData);
 
-  const legend = (
+  const legend = (series: Series[]) => (
     <>
-      <LegendItem color="#8884d8" label="Buy Net Value After Deductions" />
-      <LegendItem color="#82ca9d" label="Buy Net Value" />
-      <LegendItem color="#686868" label="Buy After Capital Gains Tax" />
-      <LegendItem color="#ff8042" label="Rent Net Value" />
-      <LegendItem color="#c76838" label="Rent After Capital Gains Tax" />
+      {series.map((item) => (
+        <LegendItem
+          key={item.key}
+          color={item.color}
+          label={item.name}
+          active={!hidden[item.key]}
+          onToggle={() => toggle(item.key)}
+        />
+      ))}
     </>
   );
 
-  const headerContent = "";
-  /* 
-  const headerContent = (
-    <Tabs defaultValue="years" className="w-48" onValueChange={(value) => setTimeUnit(value as 'years' | 'months')}>
-      <TabsList className="grid w-full grid-cols-2">
-        <TabsTrigger value="years">Years</TabsTrigger>
-        <TabsTrigger value="months">Months</TabsTrigger>
-      </TabsList>
-    </Tabs>
-  );
-  */
+  const lines = (series: Series[]) =>
+    series.map((item) => (
+      <Line
+        key={item.key}
+        type="monotone"
+        dataKey={item.key}
+        name={item.name}
+        stroke={item.color}
+        strokeWidth={1.5}
+        dot={false}
+        hide={!!hidden[item.key]}
+      />
+    ));
 
   return (
     <div className="grid grid-cols-1 gap-4">
-      <ChartContainer 
-        title="Net Value Comparison"
-        legend={legend}
-        headerContent={headerContent}
-      >    
-        <ResponsiveContainer width="100%" height="100%">
-          <LineChart
-            data={timeUnit === 'years' ? yearlyData : displayData}
-            margin={dfltMargins}
-          >
-            <CartesianGrid strokeDasharray="3 3" />
-            <XAxis 
-              dataKey={timeUnit === 'years' ? 'year' : 'month'}
-              label={{ 
-                value: timeUnit === 'years' ? 'Years' : 'Months', 
-                position: 'bottom', 
-                offset: 0,
-                fontSize: 12 
-              }}
-              tick={{ fontSize: 12 }}
-            />
-            <YAxis 
-              tickFormatter={formatCurrency}
-              width={65}
-              tick={{ fontSize: 12 }}
-            />
-            <Tooltip content={(props) => <CustomTooltip {...props} timeUnit={timeUnit} />} />
-            <Line
-              type="monotone"
-              dataKey="buyNetValueAfterTax"
-              name="Buy Net Value (After Tax)"
-              stroke="#8884d8"
-              strokeWidth={1.5}
-              dot={false}
-            />
-            <Line
-              type="monotone"
-              dataKey="buyNetValue"
-              name="Buy Net Value"
-              stroke="#82ca9d"
-              strokeWidth={1.5}
-              dot={false}
-            />
-            <Line
-              type="monotone"
-              dataKey="buyAfterCapitalGainsTax"
-              name="Buy After Capital Gains Tax"
-              stroke="#686868"
-              strokeWidth={1.5}
-              dot={false}
-            />
-            <Line
-              type="monotone"
-              dataKey="rentNetValue"
-              name="Rent Net Value"
-              stroke="#ff8042"
-              strokeWidth={1.5}
-              dot={false}
-            />
-            <Line
-              type="monotone"
-              dataKey="rentAfterCapitalGainsTax"
-              name="Rent After Capital Gains Tax"
-              stroke="#c76838"
-              strokeWidth={1.5}
-              dot={false}
-            />
-          </LineChart>
-        </ResponsiveContainer>
-      </ChartContainer>
-    
       <ChartContainer
-        title="Monthly Payments Over Time"
-        legend={
-          <>
-            <LegendItem color="#82ca9d" label="Buy Monthly Payment" />
-            <LegendItem color="#ff8042" label="Rent Monthly Payment" />
-          </>
+        title="Net Value Comparison"
+        legend={legend(netSeries)}
+        headerContent={
+          <p className="text-sm text-muted-foreground max-w-3xl">
+            The chart opens on the final pair. Buy adds the mortgage and property-tax savings and subtracts capital-gains tax. Rent subtracts capital-gains tax. Click a label to show the before-tax lines or either tax piece on its own.
+          </p>
         }
       >
         <ResponsiveContainer width="100%" height="100%">
@@ -157,38 +118,54 @@ const ComparisonChart = ({ buyData, rentData }: ComparisonChartProps) => {
             margin={dfltMargins}
           >
             <CartesianGrid strokeDasharray="3 3" />
-            <XAxis 
+            <XAxis
               dataKey={timeUnit === 'years' ? 'year' : 'month'}
-              label={{ 
-                value: timeUnit === 'years' ? 'Years' : 'Months', 
-                position: 'bottom', 
+              label={{
+                value: timeUnit === 'years' ? 'Years' : 'Months',
+                position: 'bottom',
                 offset: 0,
-                fontSize: 12 
+                fontSize: 12,
               }}
               tick={{ fontSize: 12 }}
             />
-            <YAxis 
+            <YAxis
               tickFormatter={formatCurrency}
               width={65}
               tick={{ fontSize: 12 }}
             />
             <Tooltip content={(props) => <CustomTooltip {...props} timeUnit={timeUnit} />} />
-            <Line
-              type="monotone"
-              dataKey="buyMonthlyTotal"
-              name="Buy Monthly Payment"
-              stroke="#82ca9d"
-              strokeWidth={1.5}
-              dot={false}
+            {lines(netSeries)}
+          </LineChart>
+        </ResponsiveContainer>
+      </ChartContainer>
+
+      <ChartContainer
+        title="Monthly Payments Over Time"
+        legend={legend(paymentSeries)}
+      >
+        <ResponsiveContainer width="100%" height="100%">
+          <LineChart
+            data={timeUnit === 'years' ? yearlyData : displayData}
+            margin={dfltMargins}
+          >
+            <CartesianGrid strokeDasharray="3 3" />
+            <XAxis
+              dataKey={timeUnit === 'years' ? 'year' : 'month'}
+              label={{
+                value: timeUnit === 'years' ? 'Years' : 'Months',
+                position: 'bottom',
+                offset: 0,
+                fontSize: 12,
+              }}
+              tick={{ fontSize: 12 }}
             />
-            <Line
-              type="monotone"
-              dataKey="rentMonthlyTotal"
-              name="Rent Monthly Payment" 
-              stroke="#ff8042"
-              strokeWidth={1.5}
-              dot={false}
+            <YAxis
+              tickFormatter={formatCurrency}
+              width={65}
+              tick={{ fontSize: 12 }}
             />
+            <Tooltip content={(props) => <CustomTooltip {...props} timeUnit={timeUnit} />} />
+            {lines(paymentSeries)}
           </LineChart>
         </ResponsiveContainer>
       </ChartContainer>

@@ -35,15 +35,48 @@ const ChartContainer = ({ title, children, legend, headerContent }: ChartContain
   );
 };
 
-// Helper component for consistent legend items
-export const LegendItem = ({ color, label }: { color: string; label: string }) => (
-  <div className="flex items-center gap-1 sm:gap-2">
-    <div 
-      className="w-2 h-2 sm:w-3 sm:h-3 rounded-full" 
-      style={{ backgroundColor: color }} 
-    />
-    <span>{label}</span>
-  </div>
-);
+// Helper component for consistent legend items. Pass onToggle to make the label show or hide its series.
+export const LegendItem = ({
+  color,
+  label,
+  active = true,
+  onToggle,
+}: {
+  color: string;
+  label: string;
+  active?: boolean;
+  onToggle?: () => void;
+}) => {
+  const className = `flex items-center gap-1 sm:gap-2 ${
+    onToggle ? "rounded px-1 py-0.5 hover:bg-accent" : ""
+  } ${active ? "" : "opacity-40"}`;
+  const content = (
+    <>
+      <span
+        className="w-2 h-2 sm:w-3 sm:h-3 rounded-full border"
+        style={{
+          backgroundColor: active ? color : "transparent",
+          borderColor: color,
+        }}
+      />
+      <span className={active ? "" : "line-through"}>{label}</span>
+    </>
+  );
+
+  if (!onToggle) {
+    return <div className={className}>{content}</div>;
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-pressed={active}
+      className={className}
+    >
+      {content}
+    </button>
+  );
+};
 
 export default ChartContainer; 
